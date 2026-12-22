@@ -1,0 +1,76 @@
+name: Gwen backend testcase demo
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ruff==0.17.8 mypy==2.5.0
+      - name: Lint, types and baseline tests for standalone fixture
+        shell: python
+        env:
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          reports = Path('gwen-demo-reports')
+          reports.mkdir(exist_ok=True)
+          sha = os.environ['CI_HEAD_SHA']
+          summary = {'schema_version': 1, 'head_sha': sha,
+                     'head_repository': os.environ['CI_HEAD_REPOSITORY'],
+                     'scope': 'Standalone backend fixture only; Django/React application not tested',
+                     'checks': [], 'findings': []}
+          source = 'django-backend/quiz/result_summary.py'
+          baseline = 'django-backend/quiz/test_result_summary.py'
+          checks = [
+              ('ruff', [sys.executable, '-m', 'ruff', 'check', '--isolated', '--output-format=json', source, baseline]),
+              ('mypy', [sys.executable, '-m', 'mypy', '--follow-imports=skip', '--ignore-missing-imports', source]),
+              ('unittest', [sys.executable, '-m', 'unittest', 'discover', '-s', 'django-backend/quiz', '-p', 'test_result_summary.py']),
+          ]
+          env = {**os.environ, 'PYTHONPATH': str(Path('django-backend').resolve())}
+          failed = False
+          for tool, command in checks:
+              try:
+                  result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+                  output, code = result.stdout + result.stderr, result.returncode
+                  status = 'passed' if code == 0 else 'failed'
+                  if tool == 'ruff':
+                      for finding in json.loads(result.stdout or '[]')[:20]:
+                          summary['findings'].append({
+                              'tool': tool, 'rule_id': finding['code'],
+                              'path': Path(finding['filename']).resolve().relative_to(Path.cwd()).as_posix(),
+                              'line': finding['location']['row'], 'message': finding['message'], 'head_sha': sha,
+                          })
+              except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+                  output, code, status = str(exc), None, 'error'
+              (reports / f'{tool}.log').write_text(output[:16000], encoding='utf-8')
+              summary['checks'].append({'tool': tool, 'status': status, 'exit_code': code})
+              failed |= status != 'passed'
+              print(f'{tool}: {status}')
+          (reports / '00-summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+          sys.exit(int(failed))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gwen-ci-context
+          path: gwen-demo-reports/
+          if-no-files-found: warn
+          retention-days: 3
