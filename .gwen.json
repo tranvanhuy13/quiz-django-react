@@ -1,0 +1,7 @@
+{
+  "testcase": {
+    "working_directory": "django-backend",
+    "source_root": "django-backend",
+    "test_root": "django-backend/tests"
+  }
+}
